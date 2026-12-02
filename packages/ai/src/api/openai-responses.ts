@@ -5,6 +5,7 @@ import type {
 	Api,
 	AssistantMessage,
 	CacheRetention,
+	Message,
 	Model,
 	OpenAIResponsesCompat,
 	ProviderEnv,
@@ -333,6 +334,34 @@ function createClient(
 	});
 }
 
+function isDeepSeekTarget(model: Model<"openai-responses">): boolean {
+	if (model.provider === "deepseek") return true;
+	try {
+		return new URL(model.baseUrl).hostname === "api.deepseek.com";
+	} catch {
+		return false;
+	}
+}
+
+function orderDeepSeekToolCalls(message: Message): Message {
+	if (message.role !== "assistant") return message;
+	const firstCall = message.content?.findIndex((block) => block.type === "toolCall") ?? -1;
+	if (firstCall < 0) return message;
+	const lastText = message.content.findLastIndex((block) => block.type === "text");
+	if (lastText < firstCall) return message;
+
+	// A DeepSeek message item ends the batch. Move only calls that precede the last text block.
+	const throughLastText = message.content.slice(0, lastText + 1);
+	return {
+		...message,
+		content: [
+			...throughLastText.filter((block) => block.type !== "toolCall"),
+			...throughLastText.filter((block) => block.type === "toolCall"),
+			...message.content.slice(lastText + 1),
+		],
+	};
+}
+
 function buildParams(
 	model: Model<"openai-responses">,
 	context: TranscriptContext,
@@ -341,7 +370,10 @@ function buildParams(
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	configurationUpdateEffort: string | undefined,
 ) {
-	const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+	const replayContext = isDeepSeekTarget(model)
+		? { ...context, messages: context.messages.map(orderDeepSeekToolCalls) }
+		: context;
+	const { input, requestTools } = prepareResponsesPrompt(model, replayContext, OPENAI_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
 		supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
 		supportsAdditionalTools: compat.supportsAdditionalTools,
